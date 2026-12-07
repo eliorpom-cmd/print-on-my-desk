@@ -191,7 +191,13 @@ function composeFramed(canvas, text, profile, { id, createdAt, handle }) {
   y = drawText(canvas, `#${id}  ${shortDate(createdAt)}`, margin, y);
   // The signature goes on its own line: the reference and the date already
   // fill most of one, and a thirty-character handle would not fit beside them.
-  if (handle) drawText(canvas, `@${handle}`, margin, y + LAYOUT.lineHeight - HEIGHT);
+  // Wrapped like the body: "@" plus thirty characters is wider than the paper
+  // on every profile, and drawn as one line its end fell off the edge.
+  if (handle) {
+    wrap(`@${handle}`, charsPerLine(profile)).forEach((line, i) =>
+      drawText(canvas, line, margin, y + (i + 1) * LAYOUT.lineHeight - HEIGHT)
+    );
+  }
   canvas.feed(profile.bottomPad);
 }
 

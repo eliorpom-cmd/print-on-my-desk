@@ -10,7 +10,15 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import { Canvas, crc8, toBase64, WIDTH_BYTES, WIDTH_PIXELS } from "../src/bitmap.js";
-import { wrap, renderTicket, renderProbe, charsPerLine, shortDate, LAYOUT } from "../src/render.js";
+import {
+  wrap,
+  renderTicket,
+  renderProbe,
+  charsPerLine,
+  shortDate,
+  LAYOUT,
+  composeTicket,
+} from "../src/render.js";
 import { PROFILES, profileFor } from "../src/profiles.js";
 import { fold, glyph, has, ADVANCE, HEIGHT, COLUMNS, CELL_WIDTH } from "../src/font.js";
 import { isOpen, acceptingMessages, startOfDayIn } from "../src/settings.js";
@@ -412,6 +420,29 @@ test("a handle costs one line of paper and no more", () => {
   assert.ok(cost > 0, "the signature must appear on the paper");
   // One text line, give or take the descender room the last line always gets.
   assert.ok(cost <= HEIGHT + 4, `a signature cost ${cost} lines, expected ~${HEIGHT}`);
+});
+
+test("a thirty-character handle prints in full, inside the margins", () => {
+  // tidyHandle allows thirty characters, and "@" plus thirty is 31 columns:
+  // wider than the paper on every profile. Drawn on one line, the end of the
+  // signature was cut off at the paper edge.
+  const handle = "abcdefghijklmnopqrstuvwxyz0123";
+  for (const profile of Object.values(PROFILES)) {
+    const canvas = composeTicket("hi", { id: 1, handle, profile });
+    let right = -1;
+    for (const row of canvas.toAscii().split("\n")) right = Math.max(right, row.lastIndexOf("#"));
+    assert.ok(
+      right < profile.widthPixels - profile.margin,
+      `${profile.id}: ink reaches x=${right}, past the right margin`
+    );
+    // And nothing was dropped: what does not fit goes on a line of its own.
+    const plain = composeTicket("hi", { id: 1, profile });
+    const lines = Math.ceil((handle.length + 1) / charsPerLine(profile));
+    assert.ok(
+      canvas.height - plain.height > (lines - 1) * LAYOUT.lineHeight,
+      `${profile.id}: the signature needs ${lines} lines of paper`
+    );
+  }
 });
 
 test("a handle that was refused leaves the ticket untouched", () => {
