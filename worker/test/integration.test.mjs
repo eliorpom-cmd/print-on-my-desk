@@ -330,6 +330,30 @@ test("a ticket handed out on its own still reaches the paper gauge", async () =>
     "the ticket printed and the gauge did not count its height");
 });
 
+test("a ticket that cannot be rendered is failed on the first poll", async () => {
+  // Two hundred paragraphs is far over the MXW01's 1024 lines. The handler
+  // says "fail it now"; it used to put it back in the queue, so the next two
+  // polls claimed the same ticket and threw again before it finally failed.
+  const { default: worker } = await import("../src/index.js");
+  const { resetPollFloor } = await import("../src/pollfloor.js");
+  resetPollFloor();
+  const db = makeDb();
+  db.seed([{ id: 1, text: Array.from({ length: 200 }, () => "x").join("\n\n") }]);
+  const env = { DB: db, PRINTER_TOKEN: "t" };
+  const ctx = { waitUntil() {}, passThroughOnException() {} };
+
+  const next = await worker.fetch(
+    new Request("https://example.test/api/machine/next?device=bridge&profile=mxw01", {
+      headers: { authorization: "Bearer t" },
+    }),
+    env,
+    ctx
+  );
+  assert.equal(next.status, 204);
+  assert.equal(db.job(1).status, "failed");
+  assert.match(db.job(1).error, /render failed/);
+});
+
 // --- events -----------------------------------------------------------------
 
 test("events are recorded, read back newest first, and bounded", async () => {

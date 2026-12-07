@@ -401,8 +401,11 @@ async function handleNext(request, env, url) {
   } catch (err) {
     // A job we cannot render is a job that will never print. Fail it now
     // rather than hand the Pico something it cannot use, forever.
-    await completeJob(env.DB, {
-      id: job.id,
+    // completeBatch, not completeJob: completeJob sends a failure back to the
+    // queue while attempts remain, so the same job was claimed and failed to
+    // render on the next two polls as well. The batch path fails it outright.
+    await completeBatch(env.DB, {
+      ids: [job.id],
       deviceId,
       ok: false,
       error: `render failed: ${err.message}`,
