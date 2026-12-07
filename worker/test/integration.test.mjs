@@ -499,6 +499,39 @@ test("the whole queue can be decided without listing it", async () => {
   );
 });
 
+test("deciding the whole queue records the verdict on held messages too", async () => {
+  // With hold_all on, a clean message waits with the filter's own verdict,
+  // 'approved'. Rejected in bulk it must say rejected, by the admin, as it
+  // does when the same message is rejected by selection.
+  const db = makeDb();
+  db.seed([{ id: 1, status: "pending" }, { id: 2, status: "pending" }]);
+  db.moderation([
+    { job_id: 1, verdict: "approved", source: "ai" },
+    { job_id: 2, verdict: "pending", source: "spam" },
+  ]);
+
+  assert.equal(await decideAllPending(db, "reject"), 2);
+  for (const id of [1, 2]) {
+    const row = db.raw.prepare("SELECT * FROM moderation WHERE job_id = ?").get(id);
+    assert.equal(row.verdict, "rejected", `#${id}`);
+    assert.equal(row.reviewed_by, "admin", `#${id}`);
+    assert.equal(row.source, id === 1 ? "ai" : "spam", "what flagged it is kept");
+  }
+});
+
+test("deciding the whole queue leaves earlier decisions alone", async () => {
+  const db = makeDb();
+  db.seed([{ id: 1, status: "pending" }, { id: 2, status: "rejected" }]);
+  db.moderation([
+    { job_id: 1, verdict: "pending", source: "spam" },
+    { job_id: 2, verdict: "rejected", source: "blocklist" },
+  ]);
+
+  await decideAllPending(db, "reject");
+  const untouched = db.raw.prepare("SELECT * FROM moderation WHERE job_id = 2").get();
+  assert.equal(untouched.reviewed_by, null, "a filter's refusal is not the admin's");
+});
+
 test("the wait estimate stays quiet on a short queue and coarse on a long one", async () => {
   // Not a queue position - that is deliberately never shown - but a promise of
   // paper "on its way" is a small lie when the paper is four days out.

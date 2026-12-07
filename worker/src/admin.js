@@ -333,22 +333,24 @@ export async function reprint(db, id, now = Date.now()) {
  */
 export async function decideAllPending(db, action, who = "admin", now = Date.now()) {
   const status = action === "approve" ? "approved" : "rejected";
+  // The verdicts first, while 'pending' still names exactly the messages this
+  // call decides. Afterwards they could only be told apart by their verdict,
+  // and a message held by hold_all already carries the filter's 'approved':
+  // rejected in bulk, it kept that verdict and no reviewer, unlike the same
+  // message rejected one at a time or by selection.
+  await db
+    .prepare(
+      `UPDATE moderation
+          SET verdict = ?, reviewed_by = ?, reviewed_at = ?
+        WHERE job_id IN (SELECT id FROM jobs WHERE status = 'pending')`
+    )
+    .bind(status, who, now)
+    .run();
   const { meta } = await db
     .prepare(`UPDATE jobs SET status = ?, expires_at = NULL WHERE status = 'pending'`)
     .bind(status)
     .run();
   const changed = meta?.changes ?? 0;
-  if (changed) {
-    await db
-      .prepare(
-        `UPDATE moderation
-            SET verdict = ?, reviewed_by = ?, reviewed_at = ?
-          WHERE job_id IN (SELECT id FROM jobs WHERE status = ?)
-            AND verdict NOT IN ('approved', 'rejected')`
-      )
-      .bind(status, who, now, status)
-      .run();
-  }
   // Approving leaves a message in the queue; rejecting takes it out of it.
   // Either way it stops waiting for a human, which is the other counter.
   if (status === "rejected") await bumpCounter(db, QUEUED, -changed);
