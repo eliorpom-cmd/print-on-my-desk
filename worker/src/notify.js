@@ -263,9 +263,10 @@ export function notifyPrintFailed(env, id, reason, attempts) {
  * silently and correctly, and the only symptom is that nothing comes out.
  */
 export function notifyNoPaper(env, waiting) {
+  // Singular for exactly one. `> 1` made an empty queue "0 message is waiting".
   return alert(
     env,
-    `**Out of paper.** ${waiting} message${waiting > 1 ? "s are waiting" : " is waiting"} for the roll to be changed. ` +
+    `**Out of paper.** ${waiting} message${waiting === 1 ? " is waiting" : "s are waiting"} for the roll to be changed. ` +
       `Nothing is lost: the machine refuses to claim work it cannot print.`,
     statusHook(env)
   );
