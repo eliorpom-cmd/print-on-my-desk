@@ -284,6 +284,18 @@ test("the paper gauge counts only what printed since the roll changed", async ()
   assert.equal(paper.leftMm, 10000 - 130);
 });
 
+test("the paper gauge pays the per-print margin once per strip", async () => {
+  // Four tickets that came out on one strip: completeBatch stamps them with
+  // the same printed_at. The MXW01's eject margin is paid once for the print,
+  // not once per ticket on it - that is the whole reason batches exist.
+  const db = makeDb();
+  db.seed([1, 2, 3, 4].map((id) => ({ id, status: "printed", lines: 80, printed_at: 5000 })));
+  const paper = await paperUsed(db, { roll_changed_at: "0", roll_length_m: "10" });
+  assert.equal(paper.tickets, 4);
+  // 320 lines at 8/mm is 40 mm, plus one eject margin.
+  assert.equal(paper.usedMm, 40 + 30);
+});
+
 test("a roll length of zero turns the estimate off rather than guessing", async () => {
   const db = makeDb();
   const paper = await paperUsed(db, { roll_changed_at: "0", roll_length_m: "0" });

@@ -428,16 +428,24 @@ export async function requeueFailed(db) {
  */
 export async function paperUsed(db, settings) {
   const since = Number(settings.roll_changed_at) || 0;
-  const row = await db
+  // One row per print rather than one in all: the margin below is paid once
+  // per print, and a strip of several tickets is one print - completeBatch
+  // stamps every ticket on it with the same printed_at. Charging it per ticket
+  // counted a whole strip's margin for each ticket on it. Grouped on the
+  // index's own order, so it reads the same rows as before and sorts nothing.
+  const { results } = await db
     .prepare(
       `SELECT COALESCE(SUM(lines), 0) AS lines, COUNT(*) AS tickets
          FROM jobs
-        WHERE status = 'printed' AND printed_at >= ?`
+        WHERE status = 'printed' AND printed_at >= ?
+        GROUP BY printed_at`
     )
     .bind(since)
-    .first();
-  const lines = row?.lines ?? 0;
-  const tickets = row?.tickets ?? 0;
+    .all();
+  const rows = results ?? [];
+  const lines = rows.reduce((sum, row) => sum + (row.lines ?? 0), 0);
+  const tickets = rows.reduce((sum, row) => sum + (row.tickets ?? 0), 0);
+  const prints = rows.length;
   const profile = profileFor(settings.printer_profile);
   // Vertical dots per millimetre, plus whatever leaves the slot per print that
   // is not the ticket.
@@ -448,7 +456,7 @@ export async function paperUsed(db, settings) {
   // feed to the tear bar, which is ours and is therefore known exactly.
   const perPrintMm =
     profile.id === "mxw01" ? 30 : profile.feedLines / profile.dotsPerMm;
-  const mm = lines / profile.dotsPerMm + tickets * perPrintMm;
+  const mm = lines / profile.dotsPerMm + prints * perPrintMm;
   const rollMm = (Number(settings.roll_length_m) || 0) * 1000;
   return {
     since,
