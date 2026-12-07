@@ -445,6 +445,21 @@ test("a thirty-character handle prints in full, inside the margins", () => {
   }
 });
 
+test("a supporter's name stays on the paper", () => {
+  // Fourteen characters are kept, drawn at double size: 34 dots each. On the
+  // 384-dot printers that ran off the edge after the tenth, cutting through
+  // a letter. The black bands are meant to touch the edge; nothing else is.
+  const supporter = { from_name: "ABCDEFGHIJKLMN", amount: "5", currency: "EUR" };
+  for (const profile of Object.values(PROFILES)) {
+    const canvas = composeTicket("thanks", { id: 1, profile, supporter });
+    const clipped = canvas
+      .toAscii()
+      .split("\n")
+      .filter((row) => row.endsWith("#") && row.includes("."));
+    assert.equal(clipped.length, 0, `${profile.id}: ink cut off at the right edge`);
+  }
+});
+
 test("a handle that was refused leaves the ticket untouched", () => {
   const plain = renderTicket("i got the job", { id: 412 });
   for (const bad of [null, undefined, ""]) {

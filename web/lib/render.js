@@ -234,12 +234,18 @@ function composeSupporter(canvas, text, profile, { id, createdAt, supporter }) {
   // The name at double size. drawGlyph scales by whole numbers only, so this
   // is exactly twice the body text rather than an awkward 1.5.
   const name = supporter.from_name || "ANONYMOUS";
-  let cx = margin;
-  for (const ch of name.slice(0, 14)) {
-    canvas.drawGlyph(embolden(glyph(ch)), cx, y, 2, CELL_WIDTH);
-    cx += ADVANCE * 2;
+  // Fourteen characters at double size is 476 dots, wider than a 384-dot
+  // head: past ten the name ran off the paper. What does not fit wraps.
+  const shown = name.slice(0, 14);
+  const perLine = Math.floor((profile.widthPixels - margin) / (ADVANCE * 2));
+  for (const part of shown.length > perLine ? wrap(shown, perLine) : [shown]) {
+    let cx = margin;
+    for (const ch of part) {
+      canvas.drawGlyph(embolden(glyph(ch)), cx, y, 2, CELL_WIDTH);
+      cx += ADVANCE * 2;
+    }
+    y += HEIGHT * 2;
   }
-  y += HEIGHT * 2;
 
   const money = [supporter.amount, supporter.currency].filter(Boolean).join(" ");
   const line = supporter.tier_name ? `${money}  -  ${supporter.tier_name}` : money;
