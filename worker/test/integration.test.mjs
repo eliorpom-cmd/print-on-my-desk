@@ -128,6 +128,33 @@ test("without spans it still fails closed rather than duplicating", async () => 
 
 // --- claiming ---------------------------------------------------------------
 
+test("a partial failure reported twice changes nothing the second time", async () => {
+  // The agent re-sends a report whose answer it never got. The first copy
+  // settles the strip; the second finds nothing this device still holds, and
+  // must say so - handleDone alerts the owner whenever `changed` is not zero.
+  const db = makeDb();
+  db.seed([
+    { id: 1, status: "printing", claimed_by: DEV, claimed_at: Date.now(), attempts: 1 },
+    { id: 2, status: "printing", claimed_by: DEV, claimed_at: Date.now(), attempts: 1 },
+  ]);
+  const report = {
+    ids: [1, 2],
+    deviceId: DEV,
+    ok: false,
+    error: "stall",
+    sentLines: 10,
+    spans: [{ id: 1, start: 0 }, { id: 2, start: 50 }],
+  };
+
+  const first = await completeBatch(db, report);
+  assert.equal(first.changed, 2);
+  assert.equal(db.job(1).status, "failed");
+  assert.equal(db.job(2).status, "approved");
+
+  const again = await completeBatch(db, report);
+  assert.equal(again.changed, 0, "nothing was settled by the repeat");
+});
+
 test("claimBatch takes the oldest, in order, and only the approved", async () => {
   const db = makeDb();
   db.seed([
