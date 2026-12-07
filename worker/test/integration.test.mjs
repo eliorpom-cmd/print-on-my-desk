@@ -142,6 +142,29 @@ test("claimBatch takes the oldest, in order, and only the approved", async () =>
   assert.equal(db.job(9).status, "rejected", "a rejected job is never claimed");
 });
 
+test("a paid ticket keeps its place on a strip that is full", async () => {
+  // Ten ordinary messages, older than the thank-you, and tall enough that a
+  // 900-line strip holds only two of them. The paid ticket is claimed first,
+  // and it must also be printed first rather than sorted to the end of the
+  // claim and released with the overflow on every poll.
+  const db = makeDb();
+  const jobs = [];
+  for (let i = 1; i <= 10; i++) jobs.push({ id: i, text: "a fairly long message ".repeat(9) });
+  jobs.push({ id: 50, text: "thank you" });
+  db.seed(jobs);
+  db.raw
+    .prepare(
+      `INSERT INTO supporters (source_id, job_id, kind, received_at)
+       VALUES ('tip-1', 50, 'Donation', 1)`
+    )
+    .run();
+
+  const claimed = await claimBatch(db, DEV, 8);
+  const { payload, leftOver } = buildBatchPayload(claimed, SETTINGS);
+  assert.ok(leftOver.length > 0, "the fixture must overflow the strip");
+  assert.ok(payload.ids.includes(50), `the paid ticket was released: ${payload.ids}`);
+});
+
 test("released jobs come back with their attempt refunded", async () => {
   const db = makeDb();
   db.seed([{ id: 1 }, { id: 2 }]);
