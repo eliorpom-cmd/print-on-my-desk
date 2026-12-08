@@ -221,14 +221,18 @@ export function buildPayload(job, settings, profile = DEFAULT_PROFILE, supporter
  */
 export async function claimBatch(db, deviceId, limit, now = Date.now(), onlySupporters = false) {
   const rows = await claimSome(db, PICK_SUPPORTER, deviceId, limit, now);
+  const paid = rows.length;
   const room = limit - rows.length;
   if (room > 0 && !onlySupporters) {
     // Whatever the first statement took is already 'printing', so this one
     // cannot pick it up again.
     rows.push(...(await claimSome(db, PICK_OLDEST, deviceId, room, now)));
   }
-  rows.sort((a, b) => a.created_at - b.created_at || a.id - b.id);
-  return rows;
+  // Paid tickets lead the strip. Sorted by age in among the others, a newer
+  // thank-you sat at the end, past the line budget, and was released again on
+  // every poll until the ordinary queue ran dry.
+  const byAge = (a, b) => a.created_at - b.created_at || a.id - b.id;
+  return [...rows.slice(0, paid).sort(byAge), ...rows.slice(paid).sort(byAge)];
 }
 
 async function claimSome(db, pick, deviceId, limit, now) {
@@ -398,13 +402,18 @@ export async function completeBatch(
       .map((s) => s.id)
       .filter((id) => ids.includes(id));
     const lost = ids.filter((id) => !rescued.includes(id));
+    // Counted from what the statements moved, as the other path does. A report
+    // for tickets this device no longer holds - a lease already swept, a report
+    // sent again after its answer was lost - changes nothing, and claiming it
+    // did sent the owner a second failure alert for the same strip.
+    let changed = 0;
     if (rescued.length) {
-      await requeue(db, rescued, deviceId);
+      changed += await requeue(db, rescued, deviceId);
     }
     if (lost.length) {
-      await settle(db, lost, deviceId, "'failed'", "attempts", null, crc, error);
+      changed += await settle(db, lost, deviceId, "'failed'", "attempts", null, crc, error);
     }
-    return { changed: rescued.length + lost.length, retrying: false, rescued };
+    return { changed, retrying: false, rescued };
   }
 
   const holes = ids.map(() => "?").join(",");

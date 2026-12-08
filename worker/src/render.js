@@ -191,7 +191,13 @@ function composeFramed(canvas, text, profile, { id, createdAt, handle }) {
   y = drawText(canvas, `#${id}  ${shortDate(createdAt)}`, margin, y);
   // The signature goes on its own line: the reference and the date already
   // fill most of one, and a thirty-character handle would not fit beside them.
-  if (handle) drawText(canvas, `@${handle}`, margin, y + LAYOUT.lineHeight - HEIGHT);
+  // Wrapped like the body: "@" plus thirty characters is wider than the paper
+  // on every profile, and drawn as one line its end fell off the edge.
+  if (handle) {
+    wrap(`@${handle}`, charsPerLine(profile)).forEach((line, i) =>
+      drawText(canvas, line, margin, y + (i + 1) * LAYOUT.lineHeight - HEIGHT)
+    );
+  }
   canvas.feed(profile.bottomPad);
 }
 
@@ -226,12 +232,18 @@ function composeSupporter(canvas, text, profile, { id, createdAt, supporter }) {
   // The name at double size. drawGlyph scales by whole numbers only, so this
   // is exactly twice the body text rather than an awkward 1.5.
   const name = supporter.from_name || "ANONYMOUS";
-  let cx = margin;
-  for (const ch of name.slice(0, 14)) {
-    canvas.drawGlyph(embolden(glyph(ch)), cx, y, 2, CELL_WIDTH);
-    cx += ADVANCE * 2;
+  // Fourteen characters at double size is 476 dots, wider than a 384-dot
+  // head: past ten the name ran off the paper. What does not fit wraps.
+  const shown = name.slice(0, 14);
+  const perLine = Math.floor((profile.widthPixels - margin) / (ADVANCE * 2));
+  for (const part of shown.length > perLine ? wrap(shown, perLine) : [shown]) {
+    let cx = margin;
+    for (const ch of part) {
+      canvas.drawGlyph(embolden(glyph(ch)), cx, y, 2, CELL_WIDTH);
+      cx += ADVANCE * 2;
+    }
+    y += HEIGHT * 2;
   }
-  y += HEIGHT * 2;
 
   const money = [supporter.amount, supporter.currency].filter(Boolean).join(" ");
   const line = supporter.tier_name ? `${money}  -  ${supporter.tier_name}` : money;

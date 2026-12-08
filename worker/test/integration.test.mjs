@@ -128,6 +128,33 @@ test("without spans it still fails closed rather than duplicating", async () => 
 
 // --- claiming ---------------------------------------------------------------
 
+test("a partial failure reported twice changes nothing the second time", async () => {
+  // The agent re-sends a report whose answer it never got. The first copy
+  // settles the strip; the second finds nothing this device still holds, and
+  // must say so - handleDone alerts the owner whenever `changed` is not zero.
+  const db = makeDb();
+  db.seed([
+    { id: 1, status: "printing", claimed_by: DEV, claimed_at: Date.now(), attempts: 1 },
+    { id: 2, status: "printing", claimed_by: DEV, claimed_at: Date.now(), attempts: 1 },
+  ]);
+  const report = {
+    ids: [1, 2],
+    deviceId: DEV,
+    ok: false,
+    error: "stall",
+    sentLines: 10,
+    spans: [{ id: 1, start: 0 }, { id: 2, start: 50 }],
+  };
+
+  const first = await completeBatch(db, report);
+  assert.equal(first.changed, 2);
+  assert.equal(db.job(1).status, "failed");
+  assert.equal(db.job(2).status, "approved");
+
+  const again = await completeBatch(db, report);
+  assert.equal(again.changed, 0, "nothing was settled by the repeat");
+});
+
 test("claimBatch takes the oldest, in order, and only the approved", async () => {
   const db = makeDb();
   db.seed([
@@ -140,6 +167,29 @@ test("claimBatch takes the oldest, in order, and only the approved", async () =>
   assert.deepEqual(rows.map((r) => r.id), [1, 2]);
   assert.equal(db.job(3).status, "approved", "the rest stays queued");
   assert.equal(db.job(9).status, "rejected", "a rejected job is never claimed");
+});
+
+test("a paid ticket keeps its place on a strip that is full", async () => {
+  // Ten ordinary messages, older than the thank-you, and tall enough that a
+  // 900-line strip holds only two of them. The paid ticket is claimed first,
+  // and it must also be printed first rather than sorted to the end of the
+  // claim and released with the overflow on every poll.
+  const db = makeDb();
+  const jobs = [];
+  for (let i = 1; i <= 10; i++) jobs.push({ id: i, text: "a fairly long message ".repeat(9) });
+  jobs.push({ id: 50, text: "thank you" });
+  db.seed(jobs);
+  db.raw
+    .prepare(
+      `INSERT INTO supporters (source_id, job_id, kind, received_at)
+       VALUES ('tip-1', 50, 'Donation', 1)`
+    )
+    .run();
+
+  const claimed = await claimBatch(db, DEV, 8);
+  const { payload, leftOver } = buildBatchPayload(claimed, SETTINGS);
+  assert.ok(leftOver.length > 0, "the fixture must overflow the strip");
+  assert.ok(payload.ids.includes(50), `the paid ticket was released: ${payload.ids}`);
 });
 
 test("released jobs come back with their attempt refunded", async () => {
@@ -261,6 +311,18 @@ test("the paper gauge counts only what printed since the roll changed", async ()
   assert.equal(paper.leftMm, 10000 - 130);
 });
 
+test("the paper gauge pays the per-print margin once per strip", async () => {
+  // Four tickets that came out on one strip: completeBatch stamps them with
+  // the same printed_at. The MXW01's eject margin is paid once for the print,
+  // not once per ticket on it - that is the whole reason batches exist.
+  const db = makeDb();
+  db.seed([1, 2, 3, 4].map((id) => ({ id, status: "printed", lines: 80, printed_at: 5000 })));
+  const paper = await paperUsed(db, { roll_changed_at: "0", roll_length_m: "10" });
+  assert.equal(paper.tickets, 4);
+  // 320 lines at 8/mm is 40 mm, plus one eject margin.
+  assert.equal(paper.usedMm, 40 + 30);
+});
+
 test("a roll length of zero turns the estimate off rather than guessing", async () => {
   const db = makeDb();
   const paper = await paperUsed(db, { roll_changed_at: "0", roll_length_m: "0" });
@@ -305,6 +367,30 @@ test("a ticket handed out on its own still reaches the paper gauge", async () =>
   // The rendered height at 8 dots/mm, plus the MXW01's eject margin.
   assert.equal(paper.usedMm, Math.round(job.lines / 8 + 30),
     "the ticket printed and the gauge did not count its height");
+});
+
+test("a ticket that cannot be rendered is failed on the first poll", async () => {
+  // Two hundred paragraphs is far over the MXW01's 1024 lines. The handler
+  // says "fail it now"; it used to put it back in the queue, so the next two
+  // polls claimed the same ticket and threw again before it finally failed.
+  const { default: worker } = await import("../src/index.js");
+  const { resetPollFloor } = await import("../src/pollfloor.js");
+  resetPollFloor();
+  const db = makeDb();
+  db.seed([{ id: 1, text: Array.from({ length: 200 }, () => "x").join("\n\n") }]);
+  const env = { DB: db, PRINTER_TOKEN: "t" };
+  const ctx = { waitUntil() {}, passThroughOnException() {} };
+
+  const next = await worker.fetch(
+    new Request("https://example.test/api/machine/next?device=bridge&profile=mxw01", {
+      headers: { authorization: "Bearer t" },
+    }),
+    env,
+    ctx
+  );
+  assert.equal(next.status, 204);
+  assert.equal(db.job(1).status, "failed");
+  assert.match(db.job(1).error, /render failed/);
 });
 
 // --- events -----------------------------------------------------------------
@@ -438,6 +524,39 @@ test("the whole queue can be decided without listing it", async () => {
     db.all("SELECT id FROM jobs WHERE status = 'pending'").length,
     0
   );
+});
+
+test("deciding the whole queue records the verdict on held messages too", async () => {
+  // With hold_all on, a clean message waits with the filter's own verdict,
+  // 'approved'. Rejected in bulk it must say rejected, by the admin, as it
+  // does when the same message is rejected by selection.
+  const db = makeDb();
+  db.seed([{ id: 1, status: "pending" }, { id: 2, status: "pending" }]);
+  db.moderation([
+    { job_id: 1, verdict: "approved", source: "ai" },
+    { job_id: 2, verdict: "pending", source: "spam" },
+  ]);
+
+  assert.equal(await decideAllPending(db, "reject"), 2);
+  for (const id of [1, 2]) {
+    const row = db.raw.prepare("SELECT * FROM moderation WHERE job_id = ?").get(id);
+    assert.equal(row.verdict, "rejected", `#${id}`);
+    assert.equal(row.reviewed_by, "admin", `#${id}`);
+    assert.equal(row.source, id === 1 ? "ai" : "spam", "what flagged it is kept");
+  }
+});
+
+test("deciding the whole queue leaves earlier decisions alone", async () => {
+  const db = makeDb();
+  db.seed([{ id: 1, status: "pending" }, { id: 2, status: "rejected" }]);
+  db.moderation([
+    { job_id: 1, verdict: "pending", source: "spam" },
+    { job_id: 2, verdict: "rejected", source: "blocklist" },
+  ]);
+
+  await decideAllPending(db, "reject");
+  const untouched = db.raw.prepare("SELECT * FROM moderation WHERE job_id = 2").get();
+  assert.equal(untouched.reviewed_by, null, "a filter's refusal is not the admin's");
 });
 
 test("the wait estimate stays quiet on a short queue and coarse on a long one", async () => {
