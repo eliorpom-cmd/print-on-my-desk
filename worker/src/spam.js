@@ -59,7 +59,9 @@ const SIGNALS = [
   },
   {
     id: "crypto",
-    test: (raw) => /\b(?:0x[0-9a-f]{20,}|[13][a-km-zA-HJ-NP-Z1-9]{25,34}|bc1[a-z0-9]{20,})\b/i.test(raw),
+    // EVM and Bitcoin addresses, and Nano (XNO) ones: nano_ or the older xrb_.
+    test: (raw) =>
+      /\b(?:0x[0-9a-f]{20,}|[13][a-km-zA-HJ-NP-Z1-9]{25,34}|bc1[a-z0-9]{20,}|(?:nano|xrb)_[13][13-9a-km-uw-z]{59})\b/i.test(raw),
   },
   {
     id: "phone",
